@@ -462,7 +462,10 @@ body {
     <button onclick="pinPress('7')" class="pin-btn">7</button><button onclick="pinPress('8')" class="pin-btn">8</button><button onclick="pinPress('9')" class="pin-btn">9</button>
     <div></div><button onclick="pinPress('0')" class="pin-btn">0</button><button onclick="pinPress('⌫')" class="pin-btn" style="font-size:20px;">⌫</button>
   </div>
-  <button id="pin-forgot" onclick="forgotPin()" style="margin-top:32px;background:none;border:none;color:var(--text3);font-size:13px;cursor:pointer;display:none;">Forgot PIN? Reset</button>
+  <button id="biometric-btn" onclick="tryBiometric()" style="display:none;margin-top:28px;background:var(--surface2);border:1px solid var(--border);border-radius:16px;padding:14px 28px;color:var(--teal);font-size:15px;font-weight:600;cursor:pointer;gap:10px;align-items:center;">
+    <span style="font-size:24px;">🔬</span> Use Fingerprint
+  </button>
+  <button id="pin-forgot" onclick="forgotPin()" style="margin-top:16px;background:none;border:none;color:var(--text3);font-size:13px;cursor:pointer;display:none;">Forgot PIN? Reset</button>
 </div>
 
 <!-- PIN Setup Modal -->
@@ -885,7 +888,7 @@ body {
 
 <!-- ══════════════════════ SETTINGS PAGE ══════════════════════ -->
 <div class="page" id="page-settings">
-  <div class="topbar"><h1>Settings</h1><div class="sub">FinTrack v2026.08.24.9</div></div>
+  <div class="topbar"><h1>Settings</h1><div class="sub">FinTrack v2026.08.25.5</div></div>
 
   <div style="padding:0 16px 10px;font-family:'Syne',sans-serif;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-top:8px;">Currency</div>
   <div class="settings-group">
@@ -908,6 +911,16 @@ body {
       <div class="settings-icon" style="background:rgba(167,139,250,0.1)">🔐</div>
       <div class="settings-info"><div class="k">PIN Lock</div><div class="v" id="pin-status">Not enabled</div></div>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--text3)" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+    </div>
+    <div class="settings-item" onclick="testBiometricBridge()" style="cursor:pointer;">
+      <div class="settings-icon" style="background:rgba(45,212,191,0.1)">🔬</div>
+      <div class="settings-info"><div class="k">Fingerprint / Face ID</div><div class="v" id="biometric-status">Not enabled</div></div>
+      <label style="position:relative;display:inline-block;width:44px;height:24px;flex-shrink:0;">
+        <input type="checkbox" id="biometric-toggle" onchange="toggleBiometric(this.checked)" style="opacity:0;width:0;height:0;">
+        <span style="position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:var(--surface2);border-radius:24px;transition:0.3s;border:1px solid var(--border);">
+          <span id="biometric-knob" style="position:absolute;height:18px;width:18px;left:3px;bottom:2px;background:var(--text3);border-radius:50%;transition:0.3s;display:block;"></span>
+        </span>
+      </label>
     </div>
   </div>
 
@@ -5136,10 +5149,124 @@ function hideFAB() {
 }
 
 
+
+// ══════════════════════════════════════════════════════════
+// BIOMETRIC AUTHENTICATION (Native Android Bridge)
+// ══════════════════════════════════════════════════════════
+
+function isBiometricSupported() {
+  // If native Android bridge is registered, biometric is available
+  // The bridge itself is only registered if device supports it
+  return !!(window.AndroidBiometric && typeof window.AndroidBiometric.authenticate === 'function');
+}
+
+function updateBiometricUI() {
+  const enabled   = localStorage.getItem('ft_biometric') === '1';
+  const supported = isBiometricSupported();
+  const toggle    = document.getElementById('biometric-toggle');
+  const knob      = document.getElementById('biometric-knob');
+  const statusEl  = document.getElementById('biometric-status');
+  const bioBtn    = document.getElementById('biometric-btn');
+
+  if(toggle) toggle.checked = enabled;
+  if(knob) {
+    knob.style.transform  = enabled ? 'translateX(20px)' : '';
+    knob.style.background = enabled ? 'var(--teal)' : 'var(--text3)';
+  }
+  if(statusEl) {
+    statusEl.textContent = enabled ? 'Enabled — fingerprint unlocks app' : 'Tap to enable';
+  }
+  if(bioBtn) {
+    bioBtn.style.display = localStorage.getItem('fintrack_pin') ? 'flex' : 'none';
+  }
+}
+
+function toggleBiometric(enable) {
+  if(enable) {
+    if(!localStorage.getItem('fintrack_pin')) {
+      showToast('⚠️ Set a PIN first in Settings');
+      const t = document.getElementById('biometric-toggle');
+      if(t) t.checked = false;
+      return;
+    }
+    // Debug: check bridge status
+    console.log('AndroidBiometric bridge:', typeof window.AndroidBiometric);
+    console.log('authenticate fn:', window.AndroidBiometric && typeof window.AndroidBiometric.authenticate);
+    
+    localStorage.setItem('ft_biometric', '1');
+    updateBiometricUI();
+    if(window.AndroidBiometric && typeof window.AndroidBiometric.authenticate === 'function') {
+      showToast('📱 Checking fingerprint...');
+      window.AndroidBiometric.authenticate('Enable fingerprint for FinTrack');
+    } else {
+      // Bridge not found — most likely index.html not updated in APK
+      showToast('⚠️ Rebuild APK with new index.html and Kotlin files');
+    }
+  } else {
+    localStorage.removeItem('ft_biometric');
+    updateBiometricUI();
+    showToast('Fingerprint disabled');
+  }
+}
+
+// Called by Android native after biometric result
+function onBiometricResult(success, error) {
+  if(success) {
+    showPinScreen(false);
+    showToast('✅ Unlocked with fingerprint');
+  } else {
+    const cancelled = error && (error.toLowerCase().includes('cancel') || error.toLowerCase().includes('dismissed'));
+    if(!cancelled && error) {
+      // Real error — show message and disable if not enrolled
+      showToast('⚠️ ' + error);
+      if(error.includes('enrolled') || error.includes('No biometric')) {
+        // Disable biometric since it can't work
+        localStorage.removeItem('ft_biometric');
+        updateBiometricUI();
+      }
+    }
+    // Always allow PIN fallback
+    const sub = document.getElementById('pin-subtitle');
+    if(sub && !cancelled) sub.textContent = 'Enter PIN to unlock';
+  }
+}
+
+function tryBiometric() {
+  if(!isBiometricSupported() || !localStorage.getItem('ft_biometric')) return;
+
+  if(window.AndroidBiometric && typeof window.AndroidBiometric.authenticate === 'function') {
+    // Native Android biometric
+    window.AndroidBiometric.authenticate('Unlock FinTrack');
+  }
+}
+
+// Override showPinScreen to auto-trigger biometric
+const _origShowPinScreen = showPinScreen;
+function showPinScreen(show) {
+  _origShowPinScreen(show);
+  if(show) {
+    updateBiometricUI();
+    if(localStorage.getItem('ft_biometric') === '1') {
+      // Retry until bridge is ready (WebView loads bridge after HTML)
+      let attempts = 0;
+      function tryBioWhenReady() {
+        attempts++;
+        if(isBiometricSupported()) {
+          tryBiometric();
+        } else if(attempts < 10) {
+          setTimeout(tryBioWhenReady, 300); // retry every 300ms up to 3s
+        }
+      }
+      setTimeout(tryBioWhenReady, 400);
+    }
+  }
+}
+
+
 // ══════════════════════════════════════════════════════════
 // AUTO UPDATE
 // ══════════════════════════════════════════════════════════
-const APP_VERSION = '2026.08.24.9';
+const APP_VERSION = '2026.08.25.6';
 const UPDATE_URL  = 'https://sebastianjino123-lgtm.github.io/Fintrack/index.html';
 
 function checkForUpdate(force) {
@@ -5245,7 +5372,7 @@ function parseSMSText(s) {
   if(spamPatterns.some(p => p.test(s))) return null;
 
   // ── REQUIRE actual transaction keywords ───────────────────────────────────
-  const isDebit  = /debited|debit|withdrawn|paid|spent|purchase|pos |atm |upi.*dr|dr\./i.test(s);
+  const isDebit  = /debited|debit|withdrawn|paid|spent|purchase|used (?:for|at)|pos |atm |upi.*dr|dr\./i.test(s);
   const isCredit = /credited|credit|received|deposited|refund|cashback|salary|neft.*cr|imps.*cr|upi.*cr|cr\./i.test(s);
 
   if(!isDebit && !isCredit) return null;
@@ -5288,8 +5415,8 @@ function parseSMSText(s) {
     /a\/c\s*(?:no\.?\s*)?x*(\d{4})/i,
     /acct?\s*(?:no\.?\s*)?x*(\d{4})/i,
     /ending\s+(?:in\s+)?x*(\d{4})/i,
-    /\*+(\d{4})/,
-    /x{2,}(\d{4})/i,
+    /\*+(\d{4})\b/,
+    /x{2,}(\d{4})\b/i,
   ];
   for(const p of acctPats) {
     const m = s.match(p);
@@ -5300,7 +5427,7 @@ function parseSMSText(s) {
   let date = today();
   const datePats = [
     /(\d{2})[\/\-](\d{2})[\/\-](\d{2,4})/,
-    /(\d{2})\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s*(\d{2,4})/i,
+    /(\d{1,2})[\s\-\/]*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s\-\/,]*(\d{2,4})/i,
   ];
   const months = {jan:'01',feb:'02',mar:'03',apr:'04',may:'05',jun:'06',jul:'07',aug:'08',sep:'09',oct:'10',nov:'11',dec:'12'};
   for(const p of datePats) {
@@ -5441,6 +5568,15 @@ function saveSMSFromPopup() {
   if(onSave) onSave();
 }
 
+function testBiometricBridge() {
+  const hasBridge = !!(window.AndroidBiometric && typeof window.AndroidBiometric.authenticate === 'function');
+  if(hasBridge) {
+    showToast('✅ Bridge found — toggle to enable');
+  } else {
+    showToast('❌ Bridge not found — APK needs rebuild with new Kotlin files');
+  }
+}
+
 function resetSMSMapping() {
   localStorage.removeItem('ft_sms_first_done');
   localStorage.removeItem('ft_sms_account_map');
@@ -5468,6 +5604,7 @@ function manualSMSScan() {
 // Called by Android after scanning SMS inbox — fully automatic, no popups
 function processBulkSMSFromAndroid(messages) {
   const s = document.getElementById('sms-scan-status');
+  if(typeof messages === 'string') { try { messages = JSON.parse(messages); } catch(e) { return; } }
 
   if(!messages || messages.length === 0) {
     if(s) s.textContent = 'No new SMS found';
@@ -5479,7 +5616,7 @@ function processBulkSMSFromAndroid(messages) {
     const msg = messages[i];
     const parsed = parseSMSText(msg.body);
     if(parsed && parsed.valid) {
-      parsed._sender = msg.sender;
+      parsed._sender = msg.sender || msg.address || '';
       parsed._date   = msg.date;
       queue.push(parsed);
     }
@@ -5767,8 +5904,18 @@ setTimeout(function(){
   }
 }, 2000); // 2 second delay so app loads first
 
-// PIN init
-(function(){const pin=localStorage.getItem('fintrack_pin');if(pin)showPinScreen(true);updatePinStatus();})();
+// Check for updates 4s after load
+setTimeout(function(){ checkForUpdate(); }, 4000);
+
+// PIN init — delay slightly so JS bridge registers first
+(function(){
+  const pin = localStorage.getItem('fintrack_pin');
+  if(pin) {
+    // Small delay lets Android register JS bridges before lock screen shows
+    setTimeout(function(){ showPinScreen(true); }, 300);
+  }
+  updatePinStatus();
+})();
 
 // ══════════════════════════════════════════════════════════
 // SERVICE WORKER + PWA INSTALL
